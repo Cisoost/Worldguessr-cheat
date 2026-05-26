@@ -1,0 +1,236 @@
+(async function () {
+
+    let visible = false, opacity = 0.35, last = "", corner = 0;
+    let gameMarker = null, gameMap = null;
+    const countryCache = {};
+
+    const hud = document.createElement("div");
+
+    function applyCorner() {
+        const pos = [
+            { bottom: "10px", left: "10px" },
+            { bottom: "10px", right: "10px" },
+            { top: "10px", right: "10px" },
+            { top: "10px", left: "10px" }
+        ][corner];
+
+        Object.assign(hud.style, {
+            top: pos.top || "",
+            bottom: pos.bottom || "",
+            left: pos.left || "",
+            right: pos.right || ""
+        });
+    }
+
+    Object.assign(hud.style, {
+        position: "fixed",
+        color: "#fff",
+        font: "12px Segoe UI",
+        zIndex: 9999999,
+        opacity,
+        pointerEvents: "none",
+        display: "none",
+        textShadow: "0 0 6px rgba(0,0,0,.5)"
+    });
+
+    applyCorner();
+
+    const arrow = document.createElement("div");
+    arrow.innerHTML = "▲";
+    Object.assign(arrow.style, {
+        fontSize: "14px",
+        transition: "transform 0.2s ease",
+        marginBottom: "2px"
+    });
+
+    const text = document.createElement("div");
+
+    hud.appendChild(arrow);
+    hud.appendChild(text);
+    document.body.appendChild(hud);
+
+    // ===== CONTROLS =====
+    window.addEventListener("keydown", e => {
+
+        if (e.key === "1") {
+            visible = true;
+            hud.style.display = "block";
+        }
+
+        if (e.key === "0") {
+            corner = (corner + 1) % 4;
+            applyCorner();
+        }
+
+        if (e.key === "ArrowUp") {
+            opacity = Math.min(1, opacity + 0.05);
+            hud.style.opacity = opacity;
+        }
+
+        if (e.key === "ArrowDown") {
+            opacity = Math.max(0.05, opacity - 0.05);
+            hud.style.opacity = opacity;
+        }
+    });
+
+    window.addEventListener("keyup", e => {
+        if (e.key === "1") {
+            visible = false;
+            hud.style.display = "none";
+        }
+    });
+
+    // ===== COORDS =====
+    function getCoords() {
+        const f = document.querySelector("#streetview");
+        const m = f?.src.match(/location=([-\d.]+),([-\d.]+)/);
+        return m ? { lat: +m[1], lng: +m[2] } : null;
+    }
+
+    function refineCoords(c) {
+        return {
+            lat: +c.lat.toFixed(6),
+            lng: +c.lng.toFixed(6)
+        };
+    }
+
+    // ===== COUNTRY CENTER =====
+    async function getCountryCenter(country) {
+
+        if (countryCache[country]) return countryCache[country];
+
+        try {
+            const r = await fetch(
+                `https://nominatim.openstreetmap.org/search?country=${encodeURIComponent(country)}&format=json&limit=1`
+            );
+
+            const j = await r.json();
+            if (!j[0]) return null;
+
+            const b = j[0].boundingbox.map(Number);
+
+            const center = {
+                lat: (b[0] + b[1]) / 2,
+                lng: (b[2] + b[3]) / 2
+            };
+
+            countryCache[country] = center;
+            return center;
+
+        } catch {
+            return null;
+        }
+    }
+
+    // ===== BEARING =====
+    function bearing(a, b) {
+        const d2r = Math.PI / 180;
+        const y = Math.sin((b.lng - a.lng) * d2r) * Math.cos(b.lat * d2r);
+        const x = Math.cos(a.lat * d2r) * Math.sin(b.lat * d2r) -
+                  Math.sin(a.lat * d2r) * Math.cos(b.lat * d2r) *
+                  Math.cos((b.lng - a.lng) * d2r);
+        return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
+    }
+
+    // ===== PLACE (ENGLISH) =====
+    async function getPlace(c) {
+        try {
+            const r = await fetch(
+                `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${c.lat}&lon=${c.lng}&zoom=12&accept-language=en`
+            );
+            const j = await r.json();
+            const a = j.address || {};
+
+            return {
+                country: a.country || "",
+                city:
+                    a.city ||
+                    a.town ||
+                    a.village ||
+                    a.municipality ||
+                    a.county ||
+                    "Unknown"
+            };
+
+        } catch {
+            return { country: "", city: "" };
+        }
+    }
+
+    // ===== FIND REAL MINIMAP =====
+    function findGameMap() {
+
+        if (gameMap) return gameMap;
+
+        const el = document.querySelector("#miniMapArea .leaflet-container");
+        if (!el) return null;
+
+        for (const k in el) {
+            if (k.startsWith("_leaflet_")) {
+                gameMap = el[k];
+                return gameMap;
+            }
+        }
+
+        return null;
+    }
+
+    // ===== DOT ON REAL MAP =====
+    function updateGameMarker(c) {
+
+        const map = findGameMap();
+        if (!map || !window.L) return;
+
+        if (!gameMarker) {
+            gameMarker = L.circleMarker([c.lat, c.lng], {
+                radius: 3.5,
+                color: "#ff2a2a",
+                fillColor: "#ff2a2a",
+                fillOpacity: 1,
+                weight: 1
+            }).addTo(map);
+        } else {
+            gameMarker.setLatLng([c.lat, c.lng]);
+        }
+    }
+
+    // ===== UPDATE =====
+    async function update() {
+
+        if (!visible) return;
+
+        let c = getCoords();
+        if (!c) return;
+
+        c = refineCoords(c);
+
+        const key = c.lat + "," + c.lng;
+        if (key === last) return;
+        last = key;
+
+        const place = await getPlace(c);
+        if (!place.country) return;
+
+        const center = await getCountryCenter(place.country);
+        if (!center) return;
+
+        const b = bearing(center, c);
+
+        arrow.style.transform = `rotate(${b}deg)`;
+
+        text.innerHTML = `
+            ${place.country}<br>
+            <span style="opacity:.8">${place.city}</span>
+        `;
+
+        updateGameMarker(c);
+    }
+
+    setInterval(update, 1000);
+
+    // auto fix map reloads
+    setInterval(() => {
+        gameMap = null;
+    }, 3000);
+
+})();
